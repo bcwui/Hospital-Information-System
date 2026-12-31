@@ -1,11 +1,15 @@
 package com.project.his.service.business.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.project.his.domain.dto.BillDTO;
+import com.project.his.domain.enums.BillStatus;
 import com.project.his.domain.po.*;
 import com.project.his.domain.vo.BillItemVO;
 import com.project.his.domain.vo.BillVO;
 import com.project.his.domain.vo.InvoiceVO;
+import com.project.his.domain.vo.PageResult;
 import com.project.his.exception.BusinessException;
 import com.project.his.service.business.IBillBizService;
 import com.project.his.service.entity.*;
@@ -112,16 +116,48 @@ public class BillBizServiceImpl implements IBillBizService {
     }
 
     @Override
+    public PageResult<BillVO> getBillsPage(long pageNum, long pageSize, Integer status) {
+        long safePageNum = Math.max(pageNum, 1);
+        long safePageSize = Math.min(Math.max(pageSize, 1), 100);
+        LambdaQueryWrapper<Bill> queryWrapper = new LambdaQueryWrapper<>();
+        if (status != null) {
+            queryWrapper.eq(Bill::getStatus, status);
+        }
+        queryWrapper.orderByDesc(Bill::getCreateTime);
+
+        Page<Bill> page = billService.page(new Page<>(safePageNum, safePageSize), queryWrapper);
+        List<BillVO> records = page.getRecords().stream()
+                .map(this::buildBillVO)
+                .collect(Collectors.toList());
+        return PageResult.of(records, page.getTotal(), page.getCurrent(), page.getSize());
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public void payBill(Long billId, BillDTO dto) {
+        if (dto == null) {
+            throw new BusinessException("支付信息不能为空");
+        }
         Bill bill = billService.getById(billId);
         if (bill == null) throw new BusinessException("账单不存在");
-        if (bill.getStatus() == 2) throw new BusinessException("账单已支付");
-        bill.setStatus(2);
-        bill.setPaidAmount(bill.getTotalAmount());
-        bill.setPaymentMethod(dto.getPaymentMethod());
-        bill.setPayTime(LocalDateTime.now());
-        billService.updateById(bill);
+        BillStatus currentStatus = BillStatus.fromCode(bill.getStatus());
+        if (currentStatus == BillStatus.PAID) throw new BusinessException("账单已支付");
+        if (currentStatus != null) {
+            currentStatus.assertTransitionTo(BillStatus.PAID);
+        }
+
+        // 条件更新（CAS）：仅未支付账单可更新为已支付，防止并发/重复请求造成重复支付
+        LambdaUpdateWrapper<Bill> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.eq(Bill::getBillId, billId)
+                .ne(Bill::getStatus, BillStatus.PAID.getCode())
+                .set(Bill::getStatus, BillStatus.PAID.getCode())
+                .set(Bill::getPaidAmount, bill.getTotalAmount())
+                .set(Bill::getPaymentMethod, dto.getPaymentMethod())
+                .set(Bill::getPayTime, LocalDateTime.now());
+
+        if (!billService.update(updateWrapper)) {
+            throw new BusinessException("账单已支付，请勿重复操作");
+        }
         log.info("账单支付成功: billId={}, method={}, amount={}", billId, dto.getPaymentMethod(), bill.getTotalAmount());
     }
 
@@ -130,11 +166,24 @@ public class BillBizServiceImpl implements IBillBizService {
     public void markAsPaid(Long billId, String paymentMethod) {
         Bill bill = billService.getById(billId);
         if (bill == null) throw new BusinessException("账单不存在");
-        bill.setStatus(2);
-        bill.setPaidAmount(bill.getTotalAmount());
-        bill.setPaymentMethod(paymentMethod);
-        bill.setPayTime(LocalDateTime.now());
-        billService.updateById(bill);
+        BillStatus currentStatus = BillStatus.fromCode(bill.getStatus());
+        if (currentStatus == BillStatus.PAID) throw new BusinessException("账单已支付");
+        if (currentStatus != null) {
+            currentStatus.assertTransitionTo(BillStatus.PAID);
+        }
+
+        // 条件更新（CAS），与 payBill 保持一致，防止重复标记
+        LambdaUpdateWrapper<Bill> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.eq(Bill::getBillId, billId)
+                .ne(Bill::getStatus, BillStatus.PAID.getCode())
+                .set(Bill::getStatus, BillStatus.PAID.getCode())
+                .set(Bill::getPaidAmount, bill.getTotalAmount())
+                .set(Bill::getPaymentMethod, paymentMethod)
+                .set(Bill::getPayTime, LocalDateTime.now());
+
+        if (!billService.update(updateWrapper)) {
+            throw new BusinessException("账单已支付，请勿重复操作");
+        }
     }
 
     @Override
@@ -153,7 +202,7 @@ public class BillBizServiceImpl implements IBillBizService {
                 .patientName(patientName)
                 .totalAmount(bill.getTotalAmount())
                 .paymentMethod(bill.getPaymentMethod())
-                .statusDesc(bill.getStatus() == 2 ? "已支付" : "未支付")
+                .statusDesc(BillStatus.descOf(bill.getStatus()))
                 .payTime(bill.getPayTime())
                 .createTime(bill.getCreateTime())
                 .items(itemVOs)
@@ -172,7 +221,7 @@ public class BillBizServiceImpl implements IBillBizService {
             bill.setPatientId(patientId);
             bill.setTotalAmount(BigDecimal.ZERO);
             bill.setPaidAmount(BigDecimal.ZERO);
-            bill.setStatus(0);
+            bill.setStatus(BillStatus.UNPAID.getCode());
             billService.save(bill);
             return bill;
         }
@@ -188,7 +237,7 @@ public class BillBizServiceImpl implements IBillBizService {
             bill.setPatientId(patientId);
             bill.setTotalAmount(BigDecimal.ZERO);
             bill.setPaidAmount(BigDecimal.ZERO);
-            bill.setStatus(0);
+            bill.setStatus(BillStatus.UNPAID.getCode());
             billService.save(bill);
         }
         return bill;
@@ -212,13 +261,7 @@ public class BillBizServiceImpl implements IBillBizService {
         Patient patient = patientService.getById(bill.getPatientId());
         if (patient != null) patientName = patient.getName();
 
-        String statusDesc;
-        switch (bill.getStatus()) {
-            case 0: statusDesc = "未支付"; break;
-            case 1: statusDesc = "部分支付"; break;
-            case 2: statusDesc = "已支付"; break;
-            default: statusDesc = "未知";
-        }
+        String statusDesc = BillStatus.descOf(bill.getStatus());
 
         return BillVO.builder()
                 .billId(bill.getBillId())

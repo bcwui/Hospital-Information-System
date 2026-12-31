@@ -1,5 +1,6 @@
 package com.project.his.controller;
 
+import com.project.his.annotation.RateLimit;
 import com.project.his.common.Result;
 import com.project.his.domain.dto.UserLoginDTO;
 import com.project.his.domain.dto.UserRegisterDTO;
@@ -7,6 +8,9 @@ import com.project.his.domain.dto.UserUpdateDTO;
 import com.project.his.domain.vo.UserVO;
 import com.project.his.exception.BusinessException;
 import com.project.his.service.business.IAuthService;
+import com.project.his.utils.ClientIpUtils;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
@@ -30,9 +34,11 @@ public class AuthController {
      * @param email 邮箱地址
      * @return 处理结果
      */
+    @RateLimit(key = "auth:email", limit = 5, windowSeconds = 60, dimension = RateLimit.Dimension.IP,
+            message = "验证码发送过于频繁，请稍后再试")
     @GetMapping("/email")
-    public Result<Void> sendEmailCode(@RequestParam String email) {
-        authService.sendEmailCode(email);
+    public Result<Void> sendEmailCode(@RequestParam String email, HttpServletRequest request) {
+        authService.sendEmailCode(email, ClientIpUtils.getClientIp(request));
         return Result.success();
     }
     
@@ -56,7 +62,7 @@ public class AuthController {
      * @return 处理结果
      */
     @PostMapping("/register")
-    public Result<Void> register(@RequestBody UserRegisterDTO registerDTO) {
+    public Result<Void> register(@Valid @RequestBody UserRegisterDTO registerDTO) {
         authService.register(registerDTO);
         return Result.success();
     }
@@ -66,8 +72,10 @@ public class AuthController {
      * @param loginDTO 登录信息
      * @return 登录成功的用户信息
      */
+    @RateLimit(key = "auth:login", limit = 10, windowSeconds = 60, dimension = RateLimit.Dimension.IP,
+            message = "登录请求过于频繁，请稍后再试")
     @PostMapping("/login")
-    public Result<UserVO> login(@RequestBody UserLoginDTO loginDTO) {
+    public Result<UserVO> login(@Valid @RequestBody UserLoginDTO loginDTO) {
         UserVO userVO = authService.login(loginDTO);
         return Result.success(userVO);
     }

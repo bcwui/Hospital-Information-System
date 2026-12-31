@@ -1,5 +1,6 @@
 package com.project.his.utils.minio;
 
+import com.project.his.utils.FileValidateUtils;
 import io.minio.*;
 import io.minio.errors.*;
 import io.minio.http.Method;
@@ -80,22 +81,28 @@ public class MinioUtils {
      * @return 文件的访问URL
      */
     public String uploadAvatar(String bucketName, MultipartFile file) throws Exception {
+        // 校验图片类型/大小/Magic Number，并获取规范扩展名与真实 MIME
+        String extension = FileValidateUtils.validateImage(file);
+        String contentType = switch (extension) {
+            case "png" -> "image/png";
+            case "webp" -> "image/webp";
+            default -> "image/jpeg";
+        };
+
         // 检查桶是否存在，不存在则创建
         if (!isBucketExists(bucketName)) {
             createBucket(bucketName);
         }
 
-        // 生成唯一的文件名（使用UUID）
-        String originalFilename = file.getOriginalFilename();
-        String extension = originalFilename.substring(originalFilename.lastIndexOf("."));
-        String objectName = "avatar/" + UUID.randomUUID().toString() + extension;
+        // 生成唯一的文件名（使用UUID，不采用用户原始文件名，避免路径穿越/注入）
+        String objectName = "avatar/" + UUID.randomUUID() + "." + extension;
 
         // 上传文件到MinIO
         minioClient.putObject(PutObjectArgs.builder()
                 .bucket(bucketName)
                 .object(objectName)
                 .stream(file.getInputStream(), file.getSize(), -1)
-                .contentType(file.getContentType())
+                .contentType(contentType)
                 .build());
 
         // 返回公开访问URL（桶已设置为公开只读，不需要签名）

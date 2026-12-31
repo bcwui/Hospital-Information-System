@@ -3,10 +3,14 @@ package com.project.his.service.entity.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.project.his.domain.po.Doctor;
 import com.project.his.mapper.DoctorMapper;
+import com.project.his.service.entity.DictionaryCacheService;
 import com.project.his.service.entity.IDoctorService;
+import com.project.his.utils.IdUtils;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.io.Serializable;
 import java.util.List;
 
 /**
@@ -16,7 +20,19 @@ import java.util.List;
  *
  */
 @Service
+@RequiredArgsConstructor
 public class DoctorServiceImpl extends ServiceImpl<DoctorMapper, Doctor> implements IDoctorService {
+
+    private final DictionaryCacheService dictionaryCache;
+
+    @Override
+    public Doctor getById(Serializable id) {
+        Long doctorId = IdUtils.asLong(id);
+        if (doctorId == null) {
+            return super.getById(id);
+        }
+        return dictionaryCache.getDoctorById(doctorId, () -> super.getById(id));
+    }
 
     @Override
     public List<Doctor> getDoctorsByClinicId(Long clinicId) {

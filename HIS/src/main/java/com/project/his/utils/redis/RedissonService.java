@@ -175,5 +175,25 @@ public class RedissonService implements IRedisService {
         return redissonClient.getBucket(key).trySet("lock");
     }
 
+    @Override
+    public boolean setNx(String key, String value, long expired) {
+        return redissonClient.<String>getBucket(key).trySet(value, expired, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    @Override
+    public long incrWithExpire(String key, long expireMillis) {
+        RAtomicLong counter = redissonClient.getAtomicLong(key);
+        long value = counter.incrementAndGet();
+        if (value == 1) {
+            counter.expire(Duration.ofMillis(expireMillis));
+        }
+        return value;
+    }
+
+    @Override
+    public long deleteByPattern(String pattern) {
+        return redissonClient.getKeys().deleteByPattern(pattern);
+    }
+
 
 }

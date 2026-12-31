@@ -1,12 +1,15 @@
 package com.project.his.config.ai.tools;
 
+import com.project.his.common.Constants;
 import com.project.his.config.ai.event.ToolEventEmitter;
+import com.project.his.domain.enums.AppointmentStatus;
 import com.project.his.domain.po.Doctor;
 import com.project.his.domain.po.Schedule;
 import com.project.his.domain.vo.AppointmentVO;
 import com.project.his.service.business.IRegistrationService;
 import com.project.his.service.entity.IDoctorService;
 import com.project.his.service.entity.IScheduleService;
+import com.project.his.utils.redis.IRedisService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
@@ -17,8 +20,9 @@ import java.util.List;
 /**
  * 预约挂号工具（需要鉴权）
  * <p>
- * 患者ID获取：LLM 从系统提示词中读取并作为参数传入，同时结合
- * {@link PatientContextHolder}（ThreadLocal + ConcurrentHashMap）做交叉校验。
+ * 患者ID获取：系统提示词不再注入 patientId，患者身份由当前登录态写入
+ * {@link PatientContextHolder}（TTL），工具层只从上下文获取；
+ * TTL 未传递时按 sessionId 从 Redis 会话中解析，多实例部署同样安全。
  * 全部方法为同步方法，确保在 Spring AI 1.0.3 streaming 模式下可靠执行。
  */
 @Slf4j
@@ -28,35 +32,45 @@ public class AppointmentTools {
     private final IRegistrationService registrationService;
     private final IScheduleService scheduleService;
     private final IDoctorService doctorService;
+    private final IRedisService redisService;
 
     public AppointmentTools(IRegistrationService registrationService,
                             IScheduleService scheduleService,
-                            IDoctorService doctorService) {
+                            IDoctorService doctorService,
+                            IRedisService redisService) {
         this.registrationService = registrationService;
         this.scheduleService = scheduleService;
         this.doctorService = doctorService;
+        this.redisService = redisService;
     }
 
     /**
-     * 解析患者ID。通过 ThreadLocal / ConcurrentHashMap 获取，
-     * 不再接受 LLM 传入的 patientId（安全加固：患者身份由系统自动识别）。
+     * 解析患者ID。只从系统上下文获取，不接受 LLM 传入的 patientId
+     * （安全加固：患者身份由系统自动识别，杜绝越权操作他人预约）。
      */
     private Long resolvePatientId() {
-        // 1. ThreadLocal（同线程场景）
+        // 1. TransmittableThreadLocal（同线程 / 线程池传递场景）
         Long patientId = PatientContextHolder.getPatientId();
         if (patientId != null && patientId > 0) {
-            log.info("通过 ThreadLocal 获取 patientId={}", patientId);
             return patientId;
         }
 
-        // 2. ConcurrentHashMap 跨线程解析（不需要知道 sessionId）
-        patientId = PatientContextHolder.resolveFromRegistry();
-        if (patientId != null && patientId > 0) {
-            log.info("通过 SessionRegistry 跨线程解析 patientId={}", patientId);
-            return patientId;
+        // 2. TTL 未传递时，按 sessionId 从 Redis 会话中解析（多实例部署同样适用）
+        String sessionId = PatientContextHolder.getSessionId();
+        if (sessionId != null) {
+            try {
+                Object value = redisService.<String, Object>getMap(
+                        Constants.RedisKey.AI_CONSULT_SESSION + sessionId).get("patientId");
+                if (value instanceof Number number && number.longValue() > 0) {
+                    log.info("通过 Redis 会话解析 patientId={}, sessionId={}", number.longValue(), sessionId);
+                    return number.longValue();
+                }
+            } catch (Exception e) {
+                log.warn("从 Redis 会话解析 patientId 失败, sessionId={}", sessionId, e);
+            }
         }
 
-        log.error("无法获取 patientId，ThreadLocal和Registry均不可用");
+        log.error("无法获取 patientId，上下文与 Redis 会话均不可用");
         return null;
     }
 
@@ -233,11 +247,6 @@ public class AppointmentTools {
         if (status == null) {
             return "";
         }
-        return switch (status) {
-            case 0 -> "待就诊";
-            case 1 -> "已就诊";
-            case 2 -> "已取消";
-            default -> "未知状态";
-        };
+        return AppointmentStatus.descOf(status);
     }
 }

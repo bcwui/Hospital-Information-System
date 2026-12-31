@@ -40,6 +40,25 @@ export const listDrugs = async (params?: { name?: string; isActive?: number }): 
   }
 };
 
+export interface PageResult<T> {
+  records: T[];
+  total: number;
+  pageNum: number;
+  pageSize: number;
+  pages: number;
+}
+
+export const listDrugsPage = async (
+  params: { pageNum?: number; pageSize?: number; name?: string; isActive?: number }
+): Promise<PageResult<DrugVO>> => {
+  try {
+    return await DoAxiosWithErro<PageResult<DrugVO>>("/admin/drugs/page", "get", params as Record<string, unknown>, true, false);
+  } catch (err) {
+    console.error("分页获取药品列表失败:", err);
+    throw err;
+  }
+};
+
 export const getDrug = async (drugId: number): Promise<DrugVO> => {
   try {
     return await DoAxiosWithErro<DrugVO>(`/admin/drugs/${drugId}`, "get", {}, true, false);

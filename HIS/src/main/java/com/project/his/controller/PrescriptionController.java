@@ -2,17 +2,22 @@ package com.project.his.controller;
 
 import cn.dev33.satoken.annotation.SaCheckRole;
 import cn.dev33.satoken.stp.StpUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.project.his.common.Result;
 import com.project.his.domain.dto.DrugDTO;
 import com.project.his.domain.dto.DrugStockDTO;
+import com.project.his.domain.dto.PageQuery;
 import com.project.his.domain.dto.PrescriptionSubmitDTO;
 import com.project.his.domain.po.Doctor;
 import com.project.his.domain.po.Drug;
 import com.project.his.domain.po.Patient;
 import com.project.his.domain.vo.DrugVO;
+import com.project.his.domain.vo.PageResult;
 import com.project.his.domain.vo.PrescriptionVO;
 import com.project.his.exception.BusinessException;
 import com.project.his.service.business.IPrescriptionBizService;
+import com.project.his.service.entity.DictionaryCacheService;
 import com.project.his.service.entity.IDoctorService;
 import com.project.his.service.entity.IDrugService;
 import com.project.his.service.entity.IPatientService;
@@ -32,6 +37,7 @@ public class PrescriptionController {
     private final IPrescriptionBizService prescriptionBizService;
     private final IDoctorService doctorService;
     private final IPatientService patientService;
+    private final DictionaryCacheService dictionaryCache;
 
     // ========== Admin 药品管理 ==========
 
@@ -48,6 +54,7 @@ public class PrescriptionController {
         drug.setDescription(dto.getDescription());
         drug.setIsActive(1);
         drugService.save(drug);
+        dictionaryCache.evictDrugs();
         return Result.success(drug);
     }
 
@@ -71,6 +78,7 @@ public class PrescriptionController {
             drug.setIsActive(dto.getIsActive());
         }
         drugService.updateById(drug);
+        dictionaryCache.evictDrug(drug.getDrugId());
         return Result.success(drug);
     }
 
@@ -83,6 +91,7 @@ public class PrescriptionController {
         }
         drug.setIsActive(0);
         drugService.updateById(drug);
+        dictionaryCache.evictDrug(drugId);
         return Result.success(true);
     }
 
@@ -106,6 +115,25 @@ public class PrescriptionController {
     }
 
     @SaCheckRole("admin")
+    @GetMapping("/admin/drugs/page")
+    public Result<PageResult<DrugVO>> listDrugsPage(PageQuery pageQuery,
+                                                    @RequestParam(required = false) String name,
+                                                    @RequestParam(required = false) Integer isActive) {
+        LambdaQueryWrapper<Drug> queryWrapper = new LambdaQueryWrapper<>();
+        if (name != null && !name.trim().isEmpty()) {
+            queryWrapper.like(Drug::getDrugName, name.trim());
+        }
+        if (isActive != null) {
+            queryWrapper.eq(Drug::getIsActive, isActive);
+        }
+        queryWrapper.orderByAsc(Drug::getDrugId);
+
+        Page<Drug> page = drugService.page(pageQuery.toPage(), queryWrapper);
+        List<DrugVO> vos = page.getRecords().stream().map(this::toDrugVO).collect(Collectors.toList());
+        return Result.success(PageResult.of(vos, page.getTotal(), page.getCurrent(), page.getSize()));
+    }
+
+    @SaCheckRole("admin")
     @GetMapping("/admin/drugs/{drugId}")
     public Result<DrugVO> getDrug(@PathVariable Long drugId) {
         Drug drug = drugService.getById(drugId);
@@ -124,6 +152,7 @@ public class PrescriptionController {
         }
         drug.setStockQuantity(drug.getStockQuantity() + dto.getQuantity());
         drugService.updateById(drug);
+        dictionaryCache.evictDrug(drugId);
         log.info("药品入库: drugId={}, quantity={}, remark={}", drugId, dto.getQuantity(), dto.getRemark());
         return Result.success(toDrugVO(drug));
     }
@@ -140,6 +169,7 @@ public class PrescriptionController {
         }
         drug.setStockQuantity(drug.getStockQuantity() - dto.getQuantity());
         drugService.updateById(drug);
+        dictionaryCache.evictDrug(drugId);
         log.info("药品出库: drugId={}, quantity={}, remark={}", drugId, dto.getQuantity(), dto.getRemark());
         return Result.success(toDrugVO(drug));
     }

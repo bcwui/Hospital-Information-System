@@ -3,6 +3,8 @@ package com.project.his.service.entity.impl;
 import com.alibaba.fastjson2.JSON;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.project.his.common.Constants;
+import com.project.his.config.ai.AiProperties;
+import com.project.his.exception.BusinessException;
 import com.project.his.config.ai.event.AiEvent;
 import com.project.his.config.ai.event.AiEventSinkRegistry;
 import com.project.his.config.ai.event.ToolEventEmitter;
@@ -25,6 +27,7 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -65,6 +68,10 @@ public class AIServiceImpl extends ServiceImpl<AiConsultRecordMapper, AiConsultR
     private final ChatMemoryRepository chatMemoryRepository;
 
     private final org.springframework.core.io.ResourceLoader resourceLoader;
+
+    private final MeterRegistry meterRegistry;
+
+    private final AiProperties aiProperties;
 
     private static final String META_CREATE_TIME = "createTime";
 
@@ -178,6 +185,10 @@ public class AIServiceImpl extends ServiceImpl<AiConsultRecordMapper, AiConsultR
         if (question == null || question.trim().isEmpty()) {
             throw new IllegalArgumentException("问题内容不能为空");
         }
+        if (question.length() > 2000) {
+            throw new BusinessException("问题内容不能超过2000字");
+        }
+        final String normalizedQuestion = question.trim();
 
         // 获取或创建会话
         ConsultSession session;
@@ -213,6 +224,19 @@ public class AIServiceImpl extends ServiceImpl<AiConsultRecordMapper, AiConsultR
 
         final String finalSessionId = sessionId;
 
+        // 单患者同时只允许一个进行中的问诊流，防止并发请求刷爆模型额度（值记录持有者 sessionId，TTL 兜底释放）
+        String streamLockKey = Constants.RedisKey.AI_CONSULT_RATE_LIMIT + patientId;
+        if (!redisService.setNx(streamLockKey, finalSessionId, 60_000L)) {
+            throw new BusinessException("上一次问诊仍在回复中，请稍后再试");
+        }
+        try {
+            // 校验并消耗每日问诊配额，超限时释放并发锁并提示
+            checkAndConsumeDailyQuota(patientId);
+        } catch (RuntimeException e) {
+            releaseStreamLock(patientId, finalSessionId);
+            throw e;
+        }
+
         // 创建事件通道
         Sinks.Many<AiEvent> eventSink = Sinks.many().multicast().onBackpressureBuffer(256);
         AiEventSinkRegistry.register(finalSessionId, eventSink);
@@ -220,6 +244,8 @@ public class AIServiceImpl extends ServiceImpl<AiConsultRecordMapper, AiConsultR
         ToolResultEmitterHolder.set(emitter);
 
         final LocalDateTime userTime = LocalDateTime.now();
+        final long startNanos = System.nanoTime();
+        final java.util.concurrent.atomic.AtomicBoolean firstTokenRecorded = new java.util.concurrent.atomic.AtomicBoolean(false);
 
         // 设置 ThreadLocal 上下文，确保同步 Tool 方法能获取患者ID
         PatientContextHolder.set(patientId, finalSessionId);
@@ -227,10 +253,16 @@ public class AIServiceImpl extends ServiceImpl<AiConsultRecordMapper, AiConsultR
         Flux<AiEvent> contentEvents = chatClient.prompt()
                 .system(createSystemPrompt())
                 .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, finalSessionId))
-                .user(question)
+                .user(normalizedQuestion)
                 .stream()
                 .content()
                 .map(text -> AiEvent.builder().type("text").content(text).build())
+                .doOnNext(event -> {
+                    // 记录首字延迟（TTFT）
+                    if (firstTokenRecorded.compareAndSet(false, true)) {
+                        meterRegistry.timer("ai.consult.ttft").record(Duration.ofNanos(System.nanoTime() - startNanos));
+                    }
+                })
                 .doOnComplete(() -> {
                     Sinks.Many<AiEvent> sink = AiEventSinkRegistry.get(finalSessionId);
                     if (sink != null) {
@@ -252,6 +284,7 @@ public class AIServiceImpl extends ServiceImpl<AiConsultRecordMapper, AiConsultR
                 })
                 .doOnError(error -> {
                     log.error("处理AI问诊请求异常: {}", error.getMessage());
+                    meterRegistry.counter("ai.consult.errors").increment();
                     updateMemoryCreateTimes(finalSessionId, userTime, null);
                     emitter.emitError(error.getMessage());
                     saveConsultRecord(finalSessionId);
@@ -263,6 +296,10 @@ public class AIServiceImpl extends ServiceImpl<AiConsultRecordMapper, AiConsultR
                     AiEventSinkRegistry.remove(finalSessionId);
                 })
                 .doFinally(signalType -> {
+                    // 记录整轮问诊耗时，按结束信号区分结果（complete/error/cancel）
+                    meterRegistry.timer("ai.consult.duration", "outcome", signalType.name().toLowerCase())
+                            .record(Duration.ofNanos(System.nanoTime() - startNanos));
+                    releaseStreamLock(patientId, finalSessionId);
                     PatientContextHolder.clear();
                     ToolResultEmitterHolder.clear();
                 })
@@ -275,6 +312,43 @@ public class AIServiceImpl extends ServiceImpl<AiConsultRecordMapper, AiConsultR
                 });
     }
     
+    /**
+     * 校验并消耗单患者每日问诊配额；Redis 异常时降级放行
+     */
+    private void checkAndConsumeDailyQuota(Long patientId) {
+        AiProperties.Quota quota = aiProperties.getQuota();
+        if (quota == null || !quota.isEnabled()) {
+            return;
+        }
+        String quotaKey = Constants.RedisKey.AI_QUOTA_DAILY + patientId + ":" + LocalDate.now();
+        long expireMillis = Duration.between(LocalDateTime.now(), LocalDate.now().plusDays(1).atStartOfDay()).toMillis() + 60_000L;
+        try {
+            long used = redisService.incrWithExpire(quotaKey, expireMillis);
+            if (used > quota.getDailyQuestions()) {
+                throw new BusinessException("今日AI问诊次数已达上限（" + quota.getDailyQuestions() + "次），请明天再试");
+            }
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("AI 每日配额检查失败，降级放行: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 释放患者问诊并发锁（仅当锁仍由当前会话持有时才删除，避免误删后续请求的锁）
+     */
+    private void releaseStreamLock(Long patientId, String sessionId) {
+        try {
+            String key = Constants.RedisKey.AI_CONSULT_RATE_LIMIT + patientId;
+            String holder = redisService.getValue(key);
+            if (sessionId.equals(holder)) {
+                redisService.remove(key);
+            }
+        } catch (Exception e) {
+            log.warn("释放AI问诊并发锁失败: patientId={}, sessionId={}", patientId, sessionId, e);
+        }
+    }
+
     /**
      * 构建系统提示词。
      * 从 classpath:prompts/system-prompt.st 加载模板，替换日期占位符。

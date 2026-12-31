@@ -2,11 +2,14 @@ package com.project.his.service.business.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.CollectionUtils;
+import com.project.his.common.Constants;
 import com.project.his.exception.BusinessException;
 import com.project.his.domain.dto.AiConsultRequest;
 import com.project.his.domain.dto.ConsultSession;
 import com.project.his.domain.dto.MessageRecord;
+import com.project.his.domain.enums.AppointmentStatus;
 import com.project.his.domain.po.AiConsultRecord;
 import com.project.his.domain.po.Appointment;
 import com.project.his.domain.po.Clinic;
@@ -23,6 +26,7 @@ import com.project.his.domain.vo.ScheduleListVO;
 import com.project.his.service.business.IBillBizService;
 import com.project.his.service.business.INotificationBizService;
 import com.project.his.service.business.IRegistrationService;
+import com.project.his.service.entity.AppointmentDelayQueueService;
 import com.project.his.service.entity.IAIService;
 import com.project.his.service.entity.IAppointmentService;
 import com.project.his.service.entity.IClinicService;
@@ -31,16 +35,20 @@ import com.project.his.service.entity.IDoctorService;
 import com.project.his.service.entity.IPatientService;
 import com.project.his.service.entity.IScheduleService;
 import com.project.his.service.entity.IUserService;
+import com.project.his.utils.redis.IRedisService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.redisson.api.RLock;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import reactor.core.publisher.Flux;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
@@ -72,6 +80,12 @@ public class RegistrationServiceImpl implements IRegistrationService {
     private final IBillBizService billBizService;
 
     private final INotificationBizService notificationBizService;
+
+    private final IRedisService redisService;
+
+    private final TransactionTemplate transactionTemplate;
+
+    private final AppointmentDelayQueueService appointmentDelayQueueService;
 
     @Override
     public Flux<String> streamAiConsult(Long patientId, String sessionId, String question) {
@@ -255,18 +269,41 @@ public class RegistrationServiceImpl implements IRegistrationService {
     }
     
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public Appointment createAppointment(Long patientId, Long scheduleId, Integer isRevisit) {
-        log.info("创建预约挂号, patientId: {}, scheduleId: {}, isRevisit: {}", patientId, scheduleId, isRevisit);
-        
         if (patientId == null) {
             throw new BusinessException("患者ID不能为空");
         }
-        
+
         if (scheduleId == null) {
             throw new BusinessException("排班ID不能为空");
         }
-        
+
+        // 按「患者 + 排班」加分布式锁，串行化同一患者的重复提交；
+        // 锁必须包住事务边界，保证事务提交后再释放锁，避免并发下重复预约
+        RLock lock = redisService.getLock("his:appointment:create:" + patientId + ":" + scheduleId);
+        boolean locked = false;
+        try {
+            locked = lock.tryLock(Constants.AIConstants.LOCK_WAIT_TIME, Constants.AIConstants.LOCK_LEASE_TIME, TimeUnit.SECONDS);
+            if (!locked) {
+                throw new BusinessException("预约请求处理中，请稍后重试");
+            }
+            return transactionTemplate.execute(status -> doCreateAppointment(patientId, scheduleId, isRevisit));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException("预约请求被中断，请稍后重试");
+        } finally {
+            if (locked && lock.isHeldByCurrentThread()) {
+                lock.unlock();
+            }
+        }
+    }
+
+    /**
+     * 在事务内执行预约创建，由 {@link #createAppointment} 在分布式锁内调用
+     */
+    private Appointment doCreateAppointment(Long patientId, Long scheduleId, Integer isRevisit) {
+        log.info("创建预约挂号, patientId: {}, scheduleId: {}, isRevisit: {}", patientId, scheduleId, isRevisit);
+
         // 获取排班信息
         Schedule schedule = scheduleService.getById(scheduleId);
         if (schedule == null) {
@@ -297,11 +334,9 @@ public class RegistrationServiceImpl implements IRegistrationService {
             throw new BusinessException("您已预约过该时段");
         }
         
-        // 检查该排班时段是否已满
-        if (schedule.getCurrentPatients() >= schedule.getMaxPatients()) {
-            throw new BusinessException("该时段预约已满");
-        }
-        
+        // 先原子预占名额（条件更新），名额不足会直接抛异常并回滚事务
+        scheduleService.incrementCurrentPatients(scheduleId);
+
         // 创建预约记录
         Appointment appointment = new Appointment();
         appointment.setPatientId(patientId);
@@ -310,15 +345,12 @@ public class RegistrationServiceImpl implements IRegistrationService {
         appointment.setAppointmentDate(schedule.getScheduleDate());
         appointment.setTimeSlot(schedule.getTimeSlot());
         appointment.setIsRevisit(isRevisit != null ? isRevisit : 0); // 默认为初诊
-        appointment.setStatus(0); // 待就诊
+        appointment.setStatus(AppointmentStatus.PENDING.getCode());
         appointment.setCreateTime(LocalDateTime.now());
         appointment.setUpdateTime(LocalDateTime.now());
         
         // 保存预约记录
         appointmentService.save(appointment);
-        
-        // 更新排班的已预约人数
-        scheduleService.incrementCurrentPatients(scheduleId);
         
         log.info("预约挂号创建成功, appointmentId: {}", appointment.getAppointmentId());
         
@@ -350,28 +382,39 @@ public class RegistrationServiceImpl implements IRegistrationService {
         }
         
         // 检查预约状态
-        if (appointment.getStatus() == 2) {
+        AppointmentStatus currentStatus = AppointmentStatus.fromCode(appointment.getStatus());
+        if (currentStatus == AppointmentStatus.CANCELLED) {
             throw new BusinessException("该预约已取消");
         }
-        
-        if (appointment.getStatus() == 1) {
+        if (currentStatus == AppointmentStatus.VISITED) {
             throw new BusinessException("已就诊的预约不能取消");
         }
-
-        // 修改预约状态为已取消
-        appointment.setStatus(2); // 已取消
-        appointment.setUpdateTime(LocalDateTime.now());
-        
-        boolean result = appointmentService.updateById(appointment);
-        
-        if (result) {
-            // 减少排班的已预约人数
-            scheduleService.decrementCurrentPatients(appointment.getScheduleId());
+        if (currentStatus != null) {
+            currentStatus.assertTransitionTo(AppointmentStatus.CANCELLED);
         }
-        
-        log.info("预约挂号取消 {}, appointmentId: {}", result ? "成功" : "失败", appointmentId);
-        
-        return result;
+
+        // 条件更新（CAS）：仅待就诊状态可取消，防止并发重复取消导致名额重复释放
+        LambdaUpdateWrapper<Appointment> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.eq(Appointment::getAppointmentId, appointmentId)
+                .eq(Appointment::getPatientId, patientId)
+                .eq(Appointment::getStatus, AppointmentStatus.PENDING.getCode())
+                .set(Appointment::getStatus, AppointmentStatus.CANCELLED.getCode())
+                .set(Appointment::getUpdateTime, LocalDateTime.now());
+
+        boolean result = appointmentService.update(updateWrapper);
+        if (!result) {
+            throw new BusinessException("预约状态已变更，请刷新后重试");
+        }
+
+        // 减少排班的已预约人数
+        scheduleService.decrementCurrentPatients(appointment.getScheduleId());
+
+        // 标记延迟任务失效，避免取消后仍收到提醒/被重复处理
+        appointmentDelayQueueService.cancelTasks(appointmentId);
+
+        log.info("预约挂号取消成功, appointmentId: {}", appointmentId);
+
+        return true;
     }
     
     @Override
@@ -656,7 +699,6 @@ public class RegistrationServiceImpl implements IRegistrationService {
     }
     
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public AppointmentVO createAppointmentVO(Long patientId, Long scheduleId, Integer isRevisit) {
         if (patientId == null) {
             throw new BusinessException("患者ID不能为空");
@@ -665,7 +707,7 @@ public class RegistrationServiceImpl implements IRegistrationService {
             throw new BusinessException("排班ID不能为空");
         }
 
-        // 直接内联 createAppointment 逻辑，避免 self-invocation 导致 @Transactional 失效
+        // createAppointment 内部自行管理「分布式锁 + 编程式事务」，此处不再开启外层事务
         Appointment appointment = createAppointment(patientId, scheduleId, isRevisit);
         
         // 获取患者信息
@@ -705,8 +747,8 @@ public class RegistrationServiceImpl implements IRegistrationService {
         
         // 设置状态描述和是否可取消
         vo.setStatusDesc(getStatusDesc(vo.getStatus()));
-        boolean canCancel = vo.getStatus() == 0 && 
-                            appointment.getAppointmentDate() != null && 
+        boolean canCancel = AppointmentStatus.fromCode(vo.getStatus()) == AppointmentStatus.PENDING &&
+                            appointment.getAppointmentDate() != null &&
                             appointment.getAppointmentDate().isAfter(LocalDate.now());
         vo.setCanCancel(canCancel);
 
@@ -732,6 +774,9 @@ public class RegistrationServiceImpl implements IRegistrationService {
         } catch (Exception e) {
             log.warn("发送预约通知失败: appointmentId={}, error={}", appointment.getAppointmentId(), e.getMessage());
         }
+
+        // 投递延迟队列：就诊前提醒 + 超时未就诊自动取消（失败由定时对账任务补偿）
+        appointmentDelayQueueService.scheduleAppointmentTasks(appointment);
 
         return vo;
     }
@@ -812,7 +857,7 @@ public class RegistrationServiceImpl implements IRegistrationService {
         
         // 设置状态描述和是否可取消
         vo.setStatusDesc(getStatusDesc(vo.getStatus()));
-        boolean canCancel = vo.getStatus() == 0 &&
+        boolean canCancel = AppointmentStatus.fromCode(vo.getStatus()) == AppointmentStatus.PENDING &&
                           appointment.getAppointmentDate() != null &&
                           appointment.getAppointmentDate().isAfter(LocalDate.now());
         vo.setCanCancel(canCancel);
@@ -962,29 +1007,14 @@ public class RegistrationServiceImpl implements IRegistrationService {
         vo.setStatusDesc(getStatusDesc(vo.getStatus()));
 
         // 设置是否可取消（只有待就诊状态的才可取消）
-        vo.setCanCancel(vo.getStatus() == 0);
+        vo.setCanCancel(AppointmentStatus.fromCode(vo.getStatus()) == AppointmentStatus.PENDING);
     }
     
     /**
      * 获取状态描述
      */
     private String getStatusDesc(Integer status) {
-        if (status == null) {
-            return "未知";
-        }
-        
-        switch (status) {
-            case 0:
-                return "待就诊";
-            case 1:
-                return "已完成";
-            case 2:
-                return "已取消";
-            case 3:
-                return "已爽约";
-            default:
-                return "未知";
-        }
+        return AppointmentStatus.descOf(status);
     }
 
     @Override

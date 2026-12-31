@@ -16,6 +16,8 @@ public class AiProperties {
 
     private Memory memory = new Memory();
 
+    private Quota quota = new Quota();
+
     @Data
     public static class Rag {
         /**
@@ -37,6 +39,47 @@ public class AiProperties {
          * 过滤表达式（可选）
          */
         private String filterExpression;
+
+        /**
+         * 文本分块参数
+         */
+        private Chunk chunk = new Chunk();
+    }
+
+    @Data
+    public static class Chunk {
+        /**
+         * 单个分块最大字符数
+         */
+        private int maxSize = 500;
+
+        /**
+         * 相邻分块重叠字符数
+         */
+        private int overlap = 100;
+
+        /**
+         * 分块最小字符数（过短会与相邻块合并）
+         */
+        private int minSize = 120;
+
+        /**
+         * 分块去重相似度阈值
+         */
+        private double dedupThreshold = 0.95;
+    }
+
+    @Data
+    public static class Quota {
+        /**
+         * 是否启用 AI 每日问诊配额
+         */
+        private boolean enabled = true;
+
+        /**
+         * 单患者每日最大问诊次数
+         */
+        private int dailyQuestions = 50;
     }
 
     @Data
@@ -88,5 +131,20 @@ public class AiProperties {
          * 最大消息数
          */
         private int maxMessages = 20;
+
+        /**
+         * 是否启用长对话摘要压缩
+         */
+        private boolean summaryEnabled = true;
+
+        /**
+         * 触发摘要压缩的消息数阈值
+         */
+        private int summaryTriggerMessages = 16;
+
+        /**
+         * 摘要后保留的最近消息数
+         */
+        private int summaryKeepRecent = 6;
     }
 }

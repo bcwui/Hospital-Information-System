@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.project.his.mapper.StatisticsMapper">
+
+    <select id="countPendingAppointmentsByDate" resultType="long">
+        SELECT COUNT(*)
+        FROM appointment
+        WHERE appointment_date = #{date}
+          AND status = 0
+    </select>
+
+    <select id="sumPaidAmountBetween" resultType="java.math.BigDecimal">
+        SELECT COALESCE(SUM(total_amount), 0)
+        FROM bill
+        WHERE status = 2
+          AND pay_time &gt;= #{start}
+          AND pay_time &lt; #{end}
+    </select>
+
+    <select id="countPatientsCreatedBetween" resultType="long">
+        SELECT COUNT(*)
+        FROM patient
+        WHERE create_time &gt;= #{start}
+          AND create_time &lt; #{end}
+    </select>
+
+    <select id="countAiSessionsBetween" resultType="long">
+        SELECT COUNT(*)
+        FROM ai_consult_record
+        WHERE create_time &gt;= #{start}
+          AND create_time &lt; #{end}
+    </select>
+
+    <select id="countAiSessions" resultType="long">
+        SELECT COUNT(*)
+        FROM ai_consult_record
+    </select>
+
+    <select id="avgAiMessages" resultType="double">
+        SELECT COALESCE(AVG(JSON_LENGTH(conversation)), 0)
+        FROM ai_consult_record
+        WHERE conversation IS NOT NULL
+          AND JSON_VALID(conversation)
+    </select>
+
+    <select id="countAppointmentsTrend" resultType="com.project.his.domain.vo.DashboardTrendVO">
+        SELECT DATE_FORMAT(appointment_date, '%Y-%m-%d') AS `date`,
+               COUNT(*) AS `count`
+        FROM appointment
+        WHERE appointment_date BETWEEN #{startDate} AND #{endDate}
+        GROUP BY appointment_date
+        ORDER BY appointment_date
+    </select>
+
+    <select id="sumRevenueTrend" resultType="com.project.his.domain.vo.DashboardTrendVO">
+        SELECT DATE_FORMAT(pay_time, '%Y-%m-%d') AS `date`,
+               SUM(total_amount) AS amount
+        FROM bill
+        WHERE status = 2
+          AND pay_time &gt;= #{start}
+          AND pay_time &lt; #{end}
+        GROUP BY DATE_FORMAT(pay_time, '%Y-%m-%d')
+        ORDER BY `date`
+    </select>
+
+    <select id="countAppointmentsByDept" resultType="com.project.his.domain.vo.DashboardDeptVO">
+        SELECT d.dept_name AS deptName,
+               COUNT(*) AS `count`
+        FROM appointment a
+                 JOIN doctor doc ON a.doctor_id = doc.doctor_id
+                 JOIN clinic c ON doc.clinic_id = c.clinic_id
+                 JOIN department d ON c.dept_id = d.dept_id
+        WHERE a.appointment_date &gt;= #{startDate}
+        GROUP BY d.dept_id, d.dept_name
+        ORDER BY `count` DESC
+    </select>
+
+    <select id="countDoctorWorkload" resultType="com.project.his.domain.vo.DashboardDoctorWorkloadVO">
+        SELECT doc.name AS doctorName,
+               COUNT(*) AS `count`
+        FROM appointment a
+                 JOIN doctor doc ON a.doctor_id = doc.doctor_id
+        WHERE a.appointment_date &gt;= #{startDate}
+        GROUP BY a.doctor_id, doc.name
+        ORDER BY `count` DESC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

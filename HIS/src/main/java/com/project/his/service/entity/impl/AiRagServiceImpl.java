@@ -3,6 +3,7 @@ package com.project.his.service.entity.impl;
 import com.project.his.common.Constants;
 import com.project.his.config.ai.AiProperties;
 import com.project.his.domain.dto.AiRagAddRequest;
+import com.project.his.utils.FileValidateUtils;
 import com.project.his.domain.dto.AiRagDocument;
 import com.project.his.domain.dto.AiRagSearchRequest;
 import com.project.his.domain.vo.AiRagSearchResult;
@@ -93,11 +94,9 @@ public class AiRagServiceImpl implements IAiRagService {
             log.warn("PDF文件为空");
             return 0;
         }
-        String originalFilename = file.getOriginalFilename();
-        if (originalFilename == null || !originalFilename.toLowerCase().endsWith(".pdf")) {
-            log.warn("不是PDF文件: {}", originalFilename);
-            return 0;
-        }
+        // 校验 PDF（扩展名、文件头、大小、页数上限），不合法直接抛出业务异常
+        FileValidateUtils.validatePdf(file);
+        String originalFilename = FileValidateUtils.sanitizeFilename(file.getOriginalFilename());
 
         // 第1层：文件级去重
         if (!force && redisService.isSetMember(Constants.RedisKey.RAG_PDF_UPLOADED, originalFilename)) {

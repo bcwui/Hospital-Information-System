@@ -3,6 +3,7 @@ package com.project.his.interceptor;
 import cn.dev33.satoken.stp.StpUtil;
 import com.alibaba.fastjson2.JSONObject;
 import com.project.his.common.Result;
+import com.project.his.utils.LogMaskUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -17,11 +18,9 @@ public class LoginCheckInterceptor implements HandlerInterceptor {
     //前置方式
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
-        System.out.println("preHandle .... ");
-
         // 1.获取请求头中的令牌（token）
         String token = request.getHeader("sa-token-authorization");
-        log.info("从请求头中获取的令牌：{}", token);
+        log.debug("从请求头中获取的令牌：{}", LogMaskUtils.maskToken(token));
 
         // 2.判断令牌是否存在，如果不存在，返回错误结果（未登录）
         if (!StringUtils.hasLength(token)) {

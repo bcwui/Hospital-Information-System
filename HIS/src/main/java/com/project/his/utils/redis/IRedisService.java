@@ -263,6 +263,33 @@ public interface IRedisService {
     Boolean setNx(String lockKey);
 
     /**
+     * 原子设置 Key（仅当不存在时）并指定过期时间
+     *
+     * @param key     键
+     * @param value   值
+     * @param expired 过期时间（毫秒）
+     * @return 是否设置成功
+     */
+    boolean setNx(String key, String value, long expired);
+
+    /**
+     * 自增并设置过期时间（首次自增时设置 TTL），用于固定窗口计数/限流
+     *
+     * @param key          键
+     * @param expireMillis 过期时间（毫秒）
+     * @return 自增后的值
+     */
+    long incrWithExpire(String key, long expireMillis);
+
+    /**
+     * 按通配符删除 Key
+     *
+     * @param pattern 通配符表达式，如 his:cache:drugs:*
+     * @return 删除的 Key 数量
+     */
+    long deleteByPattern(String pattern);
+
+    /**
      * 获取哈希表中指定字段的整数值
      *
      * @param key   键

@@ -4,9 +4,11 @@ import cn.dev33.satoken.annotation.SaCheckRole;
 import cn.dev33.satoken.stp.StpUtil;
 import com.project.his.common.Result;
 import com.project.his.domain.dto.BillDTO;
+import com.project.his.domain.dto.PageQuery;
 import com.project.his.domain.po.Patient;
 import com.project.his.domain.vo.BillVO;
 import com.project.his.domain.vo.InvoiceVO;
+import com.project.his.domain.vo.PageResult;
 import com.project.his.exception.BusinessException;
 import com.project.his.service.business.IBillBizService;
 import com.project.his.service.entity.IPatientService;
@@ -65,6 +67,13 @@ public class BillController {
                     .toList());
         }
         return Result.success(billBizService.getAllBills());
+    }
+
+    @SaCheckRole("admin")
+    @GetMapping("/admin/bills/page")
+    public Result<PageResult<BillVO>> getBillsPage(PageQuery pageQuery,
+                                                   @RequestParam(required = false) Integer status) {
+        return Result.success(billBizService.getBillsPage(pageQuery.getPageNum(), pageQuery.getPageSize(), status));
     }
 
     @SaCheckRole("admin")

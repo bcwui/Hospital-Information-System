@@ -3,6 +3,7 @@ package com.project.his.service.business.impl;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.project.his.domain.dto.PrescriptionDetailDTO;
 import com.project.his.domain.dto.PrescriptionSubmitDTO;
+import com.project.his.domain.enums.PrescriptionStatus;
 import com.project.his.domain.po.*;
 import com.project.his.domain.vo.PrescriptionDetailVO;
 import com.project.his.domain.vo.PrescriptionVO;
@@ -33,6 +34,7 @@ public class PrescriptionBizServiceImpl implements IPrescriptionBizService {
     private final IDoctorService doctorService;
     private final IPatientService patientService;
     private final IBillBizService billBizService;
+    private final DictionaryCacheService dictionaryCache;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -49,7 +51,7 @@ public class PrescriptionBizServiceImpl implements IPrescriptionBizService {
         prescription.setDiagnosisId(dto.getDiagnosisId());
         prescription.setDoctorId(doctorId);
         prescription.setPatientId(dto.getPatientId());
-        prescription.setStatus(1); // 直接提交
+        prescription.setStatus(PrescriptionStatus.SUBMITTED.getCode()); // 直接提交
         prescriptionService.save(prescription);
 
         BigDecimal totalAmount = BigDecimal.ZERO;
@@ -70,6 +72,7 @@ public class PrescriptionBizServiceImpl implements IPrescriptionBizService {
             updateWrapper.eq(Drug::getDrugId, drug.getDrugId())
                     .setSql("stock_quantity = stock_quantity - " + item.getQuantity());
             drugService.update(updateWrapper);
+            dictionaryCache.evictDrug(drug.getDrugId());
 
             // 创建明细
             PrescriptionDetail detail = new PrescriptionDetail();
@@ -164,7 +167,18 @@ public class PrescriptionBizServiceImpl implements IPrescriptionBizService {
         if (prescription == null) {
             throw new BusinessException("处方不存在");
         }
-        prescription.setStatus(status);
+        PrescriptionStatus targetStatus = PrescriptionStatus.fromCode(status);
+        if (targetStatus == null) {
+            throw new BusinessException("无效的处方状态: " + status);
+        }
+        PrescriptionStatus currentStatus = PrescriptionStatus.fromCode(prescription.getStatus());
+        if (currentStatus == targetStatus) {
+            return;
+        }
+        if (currentStatus != null) {
+            currentStatus.assertTransitionTo(targetStatus);
+        }
+        prescription.setStatus(targetStatus.getCode());
         prescription.setUpdateTime(LocalDateTime.now());
         prescriptionService.updateById(prescription);
     }
@@ -180,13 +194,7 @@ public class PrescriptionBizServiceImpl implements IPrescriptionBizService {
         if (patient != null) {
             patientName = patient.getName();
         }
-        String statusDesc;
-        switch (p.getStatus()) {
-            case 0: statusDesc = "草稿"; break;
-            case 1: statusDesc = "已提交"; break;
-            case 2: statusDesc = "已发药"; break;
-            default: statusDesc = "未知";
-        }
+        String statusDesc = PrescriptionStatus.descOf(p.getStatus());
         return PrescriptionVO.builder()
                 .prescriptionId(p.getPrescriptionId())
                 .diagnosisId(p.getDiagnosisId())

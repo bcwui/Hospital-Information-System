@@ -2,7 +2,9 @@ package com.project.his.service.business.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
 import com.project.his.common.Constants;
+import com.project.his.config.AppSecurityProperties;
 import com.project.his.exception.BusinessException;
+import com.project.his.exception.RateLimitException;
 import com.project.his.domain.dto.UserLoginDTO;
 import com.project.his.domain.dto.UserRegisterDTO;
 import com.project.his.domain.dto.UserUpdateDTO;
@@ -15,15 +17,17 @@ import com.project.his.domain.vo.UserVO;
 import com.project.his.service.business.IAuthService;
 import com.project.his.service.entity.IPatientService;
 import com.project.his.service.entity.IUserService;
+import com.project.his.service.entity.LoginAttemptService;
 import com.project.his.service.entity.MailService;
 import com.project.his.service.entity.IDoctorService;
 import com.project.his.service.entity.IClinicService;
 import com.project.his.service.entity.IDepartmentService;
+import com.project.his.utils.FileValidateUtils;
+import com.project.his.utils.PasswordUtils;
 import com.project.his.utils.minio.MinioUtils;
 import com.project.his.utils.redis.RedissonService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,11 +52,34 @@ public class AuthServiceImpl implements IAuthService {
     private final IClinicService clinicService;
     private final IDepartmentService departmentService;
     private final MinioUtils minioUtils;
+    private final AppSecurityProperties securityProperties;
+    private final LoginAttemptService loginAttemptService;
     
     @Override
-    public void sendEmailCode(String email) {
+    public void sendEmailCode(String email, String clientIp) {
         if (StringUtils.isBlank(email)) {
             throw new BusinessException("邮箱不能为空");
+        }
+
+        // IP 维度限流：同一 IP 每小时最多发送 N 次验证码
+        if (securityProperties.getRateLimit().isEnabled() && StringUtils.isNotBlank(clientIp)) {
+            try {
+                long ipCount = redissonService.incrWithExpire(
+                        Constants.RedisKey.HIS_MAIL_IP_RATE + clientIp, 3600_000L);
+                if (ipCount > securityProperties.getRateLimit().getEmailIpPerHour()) {
+                    throw new RateLimitException("验证码发送过于频繁，请稍后再试");
+                }
+            } catch (RateLimitException e) {
+                throw e;
+            } catch (Exception e) {
+                log.warn("验证码 IP 限流检查失败，降级放行: {}", e.getMessage());
+            }
+        }
+
+        // 同一邮箱 60 秒内只能发送一次验证码，防止邮件轰炸
+        String cooldownKey = Constants.RedisKey.HIS_MAIL_COOLDOWN + email;
+        if (!redissonService.setNx(cooldownKey, "1", 60_000L)) {
+            throw new BusinessException("验证码发送过于频繁，请60秒后再试");
         }
         
         try {
@@ -61,6 +88,8 @@ public class AuthServiceImpl implements IAuthService {
             log.info("已发送验证码到邮箱：{}", email);
         } catch (Exception e) {
             log.error("发送验证码失败: {}", e.getMessage(), e);
+            // 发送失败时释放冷却，允许用户立即重试
+            redissonService.remove(cooldownKey);
             throw new BusinessException("发送验证码失败");
         }
     }
@@ -127,8 +156,8 @@ public class AuthServiceImpl implements IAuthService {
         // 保存用户信息
         User user = new User();
         user.setUsername(username);
-        // 密码加盐哈希
-        user.setPassword(DigestUtils.md5Hex(password + Constants.SALT));
+        // 密码使用 BCrypt 哈希（随机盐 + 慢哈希）
+        user.setPassword(PasswordUtils.encode(password));
         user.setEmail(email);
         user.setPhone(registerDTO.getPhone());
         user.setRole(0); // 0-患者
@@ -170,6 +199,9 @@ public class AuthServiceImpl implements IAuthService {
         if (StringUtils.isBlank(password)) {
             throw new BusinessException("密码不能为空");
         }
+
+        // 检查账号是否因连续失败被锁定
+        loginAttemptService.assertNotLocked(account);
         
         // 查询用户
         User user = null;
@@ -182,13 +214,23 @@ public class AuthServiceImpl implements IAuthService {
         }
         
         if (user == null) {
-            throw new BusinessException("用户不存在");
+            // 统一文案，避免账号枚举
+            loginAttemptService.recordFailure(account);
+            throw new BusinessException("账号或密码错误");
         }
         
-        // 验证密码
-        String encryptedPassword = DigestUtils.md5Hex(password + Constants.SALT);
-        if (!encryptedPassword.equals(user.getPassword())) {
-            throw new BusinessException("密码错误");
+        // 验证密码（BCrypt，兼容历史 MD5 哈希）
+        if (!PasswordUtils.matches(password, user.getPassword())) {
+            loginAttemptService.recordFailure(account);
+            throw new BusinessException("账号或密码错误");
+        }
+
+        // 登录成功，清除失败计数
+        loginAttemptService.recordSuccess(account);
+
+        // 历史 MD5 密码在登录成功后平滑升级为 BCrypt
+        if (PasswordUtils.isLegacyHash(user.getPassword())) {
+            user.setPassword(PasswordUtils.encode(password));
         }
         
         // 更新最后登录时间
@@ -334,15 +376,13 @@ public class AuthServiceImpl implements IAuthService {
             throw new BusinessException("用户不存在");
         }
         
-        // 验证原密码是否正确
-        String encryptedOldPassword = DigestUtils.md5Hex(oldPassword + Constants.SALT);
-        if (!encryptedOldPassword.equals(user.getPassword())) {
+        // 验证原密码是否正确（兼容历史 MD5 哈希）
+        if (!PasswordUtils.matches(oldPassword, user.getPassword())) {
             throw new BusinessException("原密码错误");
         }
         
         // 更新密码
-        String encryptedNewPassword = DigestUtils.md5Hex(newPassword + Constants.SALT);
-        user.setPassword(encryptedNewPassword);
+        user.setPassword(PasswordUtils.encode(newPassword));
         user.setUpdateTime(LocalDateTime.now());
         userService.updateById(user);
         
@@ -352,15 +392,8 @@ public class AuthServiceImpl implements IAuthService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String updateAvatar(MultipartFile file) {
-        // 校验参数
-        if (file == null || file.isEmpty()) {
-            throw new BusinessException("头像文件不能为空");
-        }
-        
-        String contentType = file.getContentType();
-        if (contentType == null || !contentType.startsWith("image/")) {
-            throw new BusinessException("上传的文件不是图片类型");
-        }
+        // 校验图片（大小、扩展名白名单、Magic Number）
+        FileValidateUtils.validateImage(file);
         
         // 校验是否登录
         if (!StpUtil.isLogin()) {

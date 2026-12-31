@@ -359,8 +359,8 @@ public class MedicalServiceImpl implements IMedicalService {
                 return;
             }
 
-            // 更新预约状态为已完成(1)
-            appointment.setStatus(1);
+            // 更新预约状态为已完成
+            appointment.setStatus(com.project.his.domain.enums.AppointmentStatus.VISITED.getCode());
             appointment.setUpdateTime(LocalDateTime.now());
 
             boolean result = appointmentService.updateById(appointment);

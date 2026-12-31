@@ -1,13 +1,13 @@
 <template>
   <div class="drug-manage">
     <div class="toolbar">
-      <el-input v-model="searchName" placeholder="搜索药品名称" clearable style="width: 240px" @clear="loadDrugs" @keyup.enter="loadDrugs" />
-      <el-select v-model="filterActive" placeholder="上下架状态" @change="loadDrugs" style="width: 140px; margin-left: 12px">
+      <el-input v-model="searchName" placeholder="搜索药品名称" clearable style="width: 240px" @clear="handleSearch" @keyup.enter="handleSearch" />
+      <el-select v-model="filterActive" placeholder="上下架状态" @change="handleSearch" style="width: 140px; margin-left: 12px">
         <el-option label="全部" :value="-1" />
         <el-option label="已上架" :value="1" />
         <el-option label="已下架" :value="0" />
       </el-select>
-      <el-button type="primary" @click="loadDrugs" style="margin-left: 12px">搜索</el-button>
+      <el-button type="primary" @click="handleSearch" style="margin-left: 12px">搜索</el-button>
       <el-button type="success" @click="showAddDialog" style="margin-left: 8px">添加药品</el-button>
       <el-button @click="loadDrugs">刷新</el-button>
     </div>
@@ -46,6 +46,17 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <el-pagination
+      v-model:current-page="pageNum"
+      v-model:page-size="pageSize"
+      :total="total"
+      :page-sizes="[10, 20, 50]"
+      layout="total, sizes, prev, pager, next"
+      style="margin-top: 16px; justify-content: flex-end"
+      @current-change="loadDrugs"
+      @size-change="handleSizeChange"
+    />
 
     <!-- Add/Edit Dialog -->
     <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑药品' : '添加药品'" width="560px">
@@ -105,7 +116,7 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { listDrugs, createDrug, updateDrug, stockIn, stockOut, type DrugVO, type DrugDTO } from "@/api/admin/drug";
+import { listDrugsPage, createDrug, updateDrug, stockIn, stockOut, type DrugVO, type DrugDTO } from "@/api/admin/drug";
 
 const loading = ref(false);
 const saving = ref(false);
@@ -113,6 +124,9 @@ const stocking = ref(false);
 const searchName = ref("");
 const filterActive = ref<number>(-1);
 const drugs = ref<DrugVO[]>([]);
+const pageNum = ref(1);
+const pageSize = ref(10);
+const total = ref(0);
 const dialogVisible = ref(false);
 const isEdit = ref(false);
 const editingId = ref<number | null>(null);
@@ -137,13 +151,28 @@ const stockDialogTitle = ref("");
 const loadDrugs = async () => {
   loading.value = true;
   try {
-    const params: Record<string, unknown> = {};
+    const params: { pageNum: number; pageSize: number; name?: string; isActive?: number } = {
+      pageNum: pageNum.value,
+      pageSize: pageSize.value,
+    };
     if (searchName.value) params.name = searchName.value;
     if (filterActive.value !== -1) params.isActive = filterActive.value;
-    drugs.value = await listDrugs(params);
+    const res = await listDrugsPage(params);
+    drugs.value = res.records;
+    total.value = res.total;
   } finally {
     loading.value = false;
   }
+};
+
+const handleSearch = () => {
+  pageNum.value = 1;
+  loadDrugs();
+};
+
+const handleSizeChange = () => {
+  pageNum.value = 1;
+  loadDrugs();
 };
 
 const showAddDialog = () => {

@@ -36,7 +36,7 @@ import org.springframework.test.context.ContextConfiguration;
         excludeAutoConfiguration = { DataSourceAutoConfiguration.class,MybatisPlusAutoConfiguration.class },
         excludeFilters = @ComponentScan.Filter(
                 type = FilterType.ASSIGNABLE_TYPE,
-                classes = com.project.his.config.SaTokenConfigure.class
+                classes = com.project.his.config.WebConfig.class
         )
 )
 @ContextConfiguration(classes = AiRagControllerTest.TestApplication.class)

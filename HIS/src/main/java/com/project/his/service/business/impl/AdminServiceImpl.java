@@ -11,15 +11,16 @@ import com.project.his.domain.po.Doctor;
 import com.project.his.domain.po.Schedule;
 import com.project.his.domain.po.User;
 import com.project.his.service.business.IAdminService;
+import com.project.his.service.entity.DictionaryCacheService;
 import com.project.his.service.entity.IClinicService;
 import com.project.his.service.entity.IDepartmentService;
 import com.project.his.service.entity.IDoctorService;
 import com.project.his.service.entity.IScheduleService;
 import com.project.his.service.entity.IUserService;
+import com.project.his.utils.PasswordUtils;
 import com.project.his.utils.minio.MinioUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,6 +52,8 @@ public class AdminServiceImpl implements IAdminService {
     private final IUserService userService;
 
     private final MinioUtils minioUtils;
+
+    private final DictionaryCacheService dictionaryCache;
 
     // ---------- 医生信息管理 ----------
     
@@ -112,7 +115,7 @@ public class AdminServiceImpl implements IAdminService {
         // 创建用户账号
         User user = new User();
         user.setUsername(doctorDTO.getUsername());
-        user.setPassword(DigestUtils.md5Hex(doctorDTO.getPassword() + Constants.SALT)); // 密码加盐哈希
+        user.setPassword(PasswordUtils.encode(doctorDTO.getPassword())); // 密码 BCrypt 哈希
         user.setEmail(doctorDTO.getEmail());
         user.setPhone(doctorDTO.getPhone());
         user.setRole(1); // 1-医生角色
@@ -156,6 +159,8 @@ public class AdminServiceImpl implements IAdminService {
         doctorService.save(doctor);
         
         log.info("医生信息创建成功, ID: {}", doctor.getDoctorId());
+
+        dictionaryCache.evictDoctors();
         
         return doctor;
     }
@@ -215,7 +220,7 @@ public class AdminServiceImpl implements IAdminService {
         }
         
         if (StringUtils.isNotBlank(doctorDTO.getPassword())) {
-            existingUser.setPassword(DigestUtils.md5Hex(doctorDTO.getPassword() + Constants.SALT));
+            existingUser.setPassword(PasswordUtils.encode(doctorDTO.getPassword()));
             userInfoChanged = true;
         }
         
@@ -296,6 +301,8 @@ public class AdminServiceImpl implements IAdminService {
         }
         
         log.info("医生信息更新 {}, ID: {}", result ? "成功" : "失败", doctorDTO.getDoctorId());
+
+        dictionaryCache.evictDoctors();
         
         return result;
     }
@@ -357,6 +364,8 @@ public class AdminServiceImpl implements IAdminService {
         }
         
         log.info("医生信息删除 {}, ID: {}", doctorResult ? "成功" : "失败", doctorId);
+
+        dictionaryCache.evictDoctors();
         
         return doctorResult;
     }
@@ -455,6 +464,8 @@ public class AdminServiceImpl implements IAdminService {
         departmentService.save(department);
         
         log.info("科室创建成功, ID: {}", department.getDeptId());
+
+        dictionaryCache.evictDepartments();
         
         return department;
     }
@@ -496,6 +507,8 @@ public class AdminServiceImpl implements IAdminService {
         boolean result = departmentService.updateById(department);
         
         log.info("科室更新 {}, ID: {}", result ? "成功" : "失败", department.getDeptId());
+
+        dictionaryCache.evictDepartment(department.getDeptId());
         
         return result;
     }
@@ -559,6 +572,9 @@ public class AdminServiceImpl implements IAdminService {
         boolean result = departmentService.update(updateWrapper);
         
         log.info("科室逻辑删除 {}, ID: {}", result ? "成功" : "失败", deptId);
+
+        dictionaryCache.evictDepartment(deptId);
+        dictionaryCache.evictAllClinics();
         
         return result;
     }
@@ -592,6 +608,8 @@ public class AdminServiceImpl implements IAdminService {
         boolean result = departmentService.update(updateWrapper);
         
         log.info("科室恢复 {}, ID: {}", result ? "成功" : "失败", deptId);
+
+        dictionaryCache.evictDepartment(deptId);
         
         return result;
     }
@@ -641,6 +659,9 @@ public class AdminServiceImpl implements IAdminService {
         boolean result = departmentService.removeById(deptId);
         
         log.info("科室物理删除 {}, ID: {}", result ? "成功" : "失败", deptId);
+
+        dictionaryCache.evictDepartment(deptId);
+        dictionaryCache.evictAllClinics();
         
         return result;
     }
@@ -731,6 +752,8 @@ public class AdminServiceImpl implements IAdminService {
         clinicService.save(clinic);
         
         log.info("门诊创建成功, ID: {}", clinic.getClinicId());
+
+        dictionaryCache.evictAllClinics();
         
         return clinic;
     }
@@ -795,6 +818,8 @@ public class AdminServiceImpl implements IAdminService {
         boolean result = clinicService.updateById(clinic);
         
         log.info("门诊更新 {}, ID: {}", result ? "成功" : "失败", clinic.getClinicId());
+
+        dictionaryCache.evictAllClinics();
         
         return result;
     }
@@ -836,6 +861,8 @@ public class AdminServiceImpl implements IAdminService {
         boolean result = clinicService.update(updateWrapper);
         
         log.info("门诊逻辑删除 {}, ID: {}", result ? "成功" : "失败", clinicId);
+
+        dictionaryCache.evictAllClinics();
         
         return result;
     }
@@ -878,6 +905,8 @@ public class AdminServiceImpl implements IAdminService {
         boolean result = clinicService.update(updateWrapper);
         
         log.info("门诊恢复 {}, ID: {}", result ? "成功" : "失败", clinicId);
+
+        dictionaryCache.evictAllClinics();
         
         return result;
     }
@@ -909,6 +938,8 @@ public class AdminServiceImpl implements IAdminService {
         boolean result = clinicService.removeById(clinicId);
         
         log.info("门诊物理删除 {}, ID: {}", result ? "成功" : "失败", clinicId);
+
+        dictionaryCache.evictAllClinics();
         
         return result;
     }

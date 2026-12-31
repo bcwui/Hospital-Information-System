@@ -2,7 +2,7 @@
   <div class="bill-manage">
     <h2>收费管理</h2>
     <div class="toolbar">
-      <el-select v-model="filterStatus" placeholder="支付状态" clearable @change="loadBills" style="width: 160px">
+      <el-select v-model="filterStatus" placeholder="支付状态" clearable @change="handleSearch" style="width: 160px">
         <!-- el-option 的 value 类型不收 undefined，但这里运行时就需要 undefined 表示"不限"（clearable 清空时也发 undefined） -->
         <el-option label="全部" :value="undefined as unknown as number" />
         <el-option label="未支付" :value="0" />
@@ -36,6 +36,17 @@
       </el-table-column>
     </el-table>
 
+    <el-pagination
+      v-model:current-page="pageNum"
+      v-model:page-size="pageSize"
+      :total="total"
+      :page-sizes="[10, 20, 50]"
+      layout="total, sizes, prev, pager, next"
+      style="margin-top: 16px; justify-content: flex-end"
+      @current-change="loadBills"
+      @size-change="handleSizeChange"
+    />
+
     <el-dialog v-model="dialogVisible" title="账单详情" width="560px">
       <el-descriptions :column="2" border v-if="billDetail">
         <el-descriptions-item label="账单号">{{ billDetail.billId }}</el-descriptions-item>
@@ -62,7 +73,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
-import { getAllBills, markAsPaid, getBillDetail } from "@/api/admin/billing";
+import { getBillsPage, markAsPaid, getBillDetail } from "@/api/admin/billing";
 import type { BillVO } from "@/api/patient/billing";
 
 const bills = ref<BillVO[]>([]);
@@ -70,11 +81,31 @@ const loading = ref(false);
 const filterStatus = ref<number | undefined>(undefined);
 const dialogVisible = ref(false);
 const billDetail = ref<BillVO | null>(null);
+const pageNum = ref(1);
+const pageSize = ref(10);
+const total = ref(0);
 
 const loadBills = async () => {
   loading.value = true;
-  try { bills.value = await getAllBills(filterStatus.value); }
-  finally { loading.value = false; }
+  try {
+    const res = await getBillsPage({
+      pageNum: pageNum.value,
+      pageSize: pageSize.value,
+      status: filterStatus.value,
+    });
+    bills.value = res.records;
+    total.value = res.total;
+  } finally { loading.value = false; }
+};
+
+const handleSearch = () => {
+  pageNum.value = 1;
+  loadBills();
+};
+
+const handleSizeChange = () => {
+  pageNum.value = 1;
+  loadBills();
 };
 
 const showDetail = async (billId: number) => {

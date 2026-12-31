@@ -1,0 +1,97 @@
+# 测试环境配置：不依赖外部 MySQL / Redis / PostgreSQL / MinIO
+# 数据源连接池延迟初始化，Redisson 自动配置排除（由测试用 @MockitoBean 提供）
+server:
+  port: 0
+
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration
+      - org.redisson.spring.starter.RedissonAutoConfigurationV2
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/his_test?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai
+    username: test
+    password: test
+    hikari:
+      # 负值表示启动时不校验数据库连接，避免测试环境无 MySQL 时启动失败
+      initialization-fail-timeout: -1
+      minimum-idle: 0
+      maximum-pool-size: 1
+  data:
+    redis:
+      host: localhost
+      port: 6379
+  mail:
+    host: localhost
+    port: 25
+    username: test@example.com
+    password: test
+    properties:
+      "mail.smtp.auth": false
+  ai:
+    zhipuai:
+      api-key: test-api-key
+      chat:
+        options:
+          model: glm-4.5
+          temperature: 0.3
+          max-tokens: 256
+      embedding:
+        options:
+          model: embedding-3
+          dimensions: 1024
+
+sa-token:
+  token-name: sa-token-authorization
+  timeout: 3600
+  is-log: false
+
+mybatis-plus:
+  type-aliases-package: com.project.his.domain.po
+  mapper-locations: classpath:mapper/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+app:
+  ai:
+    rag:
+      enabled: false
+      top-k: 4
+      similarity-threshold: 0.5
+    pgvector:
+      dimensions: 1024
+      initialize-schema: false
+      datasource:
+        url: jdbc:postgresql://localhost:5432/test
+        username: test
+        password: test
+    memory:
+      key-prefix: test-ai-chat-memory-
+      ttl-seconds: 60
+      max-messages: 20
+    quota:
+      enabled: true
+      daily-questions: 50
+  security:
+    rate-limit:
+      enabled: true
+      login-fail-threshold: 5
+      login-lock-minutes: 10
+      email-ip-per-hour: 10
+  appointment:
+    reminder:
+      enabled: false
+      advance-hours: 24
+
+minio:
+  endpoint: http://127.0.0.1:9000
+  access-key: test
+  secret-key: test
+  public-url: http://127.0.0.1:9000

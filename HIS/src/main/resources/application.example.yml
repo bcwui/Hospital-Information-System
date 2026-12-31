@@ -1,5 +1,6 @@
 server:
   port: 8200
+  shutdown: graceful
 
 spring:
   autoconfigure:
@@ -27,10 +28,10 @@ spring:
       connection-test-query: SELECT 1
   servlet:
     multipart:
-      # 单文件最大上传大小
-      max-file-size: 1000MB
+      # 单文件最大上传大小（头像 2MB / PDF 20MB，业务层另有更细校验）
+      max-file-size: 30MB
       # 单请求，多文件上传大小
-      max-request-size: 3000MB
+      max-request-size: 50MB
   mail:
     host: smtp.qq.com
     username: your_email@example.com
@@ -103,6 +104,14 @@ logging:
   level:
     org.ehcache: debug
 
+# ==================== 监控指标（Actuator + Micrometer）====================
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoints.web.base-path: /actuator
+
 app:
   ai:
     rag:
@@ -110,6 +119,11 @@ app:
       top-k: 4
       similarity-threshold: 0.5
       filter-expression:
+      chunk:
+        max-size: 500
+        overlap: 100
+        min-size: 120
+        dedup-threshold: 0.95
     pgvector:
       dimensions: 1024
       initialize-schema: true
@@ -121,6 +135,22 @@ app:
       key-prefix: ai-chat-memory-
       ttl-seconds: 21600
       max-messages: 20
+      summary-enabled: true
+      summary-trigger-messages: 16
+      summary-keep-recent: 6
+    quota:
+      enabled: true
+      daily-questions: 50
+  security:
+    rate-limit:
+      enabled: true
+      login-fail-threshold: 5
+      login-lock-minutes: 10
+      email-ip-per-hour: 10
+  appointment:
+    reminder:
+      enabled: true
+      advance-hours: 24
 
 # ==================== MinIO（用户头像存储）====================
 minio:

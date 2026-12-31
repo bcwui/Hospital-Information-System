@@ -87,24 +87,27 @@ public class ScheduleServiceImpl extends ServiceImpl<ScheduleMapper, Schedule> i
         if (scheduleId == null) {
             throw new BusinessException("排班ID不能为空");
         }
-        
-        // 获取排班信息
+
+        // 原子条件更新：仅当已预约人数小于最大名额时才 +1，避免并发超卖
+        LambdaUpdateWrapper<Schedule> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.eq(Schedule::getScheduleId, scheduleId)
+                .eq(Schedule::getStatus, 1)
+                .apply("current_patients < max_patients")
+                .setSql("current_patients = current_patients + 1");
+
+        if (update(updateWrapper)) {
+            return true;
+        }
+
+        // 更新失败时区分原因，给出明确提示
         Schedule schedule = getById(scheduleId);
         if (schedule == null) {
             throw new BusinessException("排班不存在");
         }
-        
-        // 检查是否有可用名额
-        if (schedule.getCurrentPatients() >= schedule.getMaxPatients()) {
-            throw new BusinessException("该排班已无可预约名额");
+        if (schedule.getStatus() != 1) {
+            throw new BusinessException("该时段已停诊");
         }
-        
-        // 增加已预约人数
-        LambdaUpdateWrapper<Schedule> updateWrapper = new LambdaUpdateWrapper<>();
-        updateWrapper.eq(Schedule::getScheduleId, scheduleId)
-                .setSql("current_patients = current_patients + 1");
-        
-        return update(updateWrapper);
+        throw new BusinessException("该排班已无可预约名额");
     }
 
     @Override
@@ -113,23 +116,21 @@ public class ScheduleServiceImpl extends ServiceImpl<ScheduleMapper, Schedule> i
         if (scheduleId == null) {
             throw new BusinessException("排班ID不能为空");
         }
-        
-        // 获取排班信息
+
+        // 原子条件更新：仅当已预约人数大于 0 时才 -1，避免并发取消导致人数为负
+        LambdaUpdateWrapper<Schedule> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.eq(Schedule::getScheduleId, scheduleId)
+                .apply("current_patients > 0")
+                .setSql("current_patients = current_patients - 1");
+
+        if (update(updateWrapper)) {
+            return true;
+        }
+
         Schedule schedule = getById(scheduleId);
         if (schedule == null) {
             throw new BusinessException("排班不存在");
         }
-        
-        // 检查当前预约人数
-        if (schedule.getCurrentPatients() <= 0) {
-            throw new BusinessException("该排班当前预约人数已为0");
-        }
-        
-        // 减少已预约人数
-        LambdaUpdateWrapper<Schedule> updateWrapper = new LambdaUpdateWrapper<>();
-        updateWrapper.eq(Schedule::getScheduleId, scheduleId)
-                .setSql("current_patients = current_patients - 1");
-        
-        return update(updateWrapper);
+        throw new BusinessException("该排班当前预约人数已为0");
     }
 }

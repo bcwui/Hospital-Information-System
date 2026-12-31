@@ -1,12 +1,10 @@
 package com.project.his.service.business.impl;
 
 import com.project.his.domain.po.Notification;
-import com.project.his.domain.po.User;
 import com.project.his.domain.vo.NotificationVO;
 import com.project.his.service.business.INotificationBizService;
+import com.project.his.service.entity.AsyncMailSender;
 import com.project.his.service.entity.INotificationService;
-import com.project.his.service.entity.IUserService;
-import com.project.his.service.entity.MailService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,8 +20,7 @@ import java.util.stream.Collectors;
 public class NotificationBizServiceImpl implements INotificationBizService {
 
     private final INotificationService notificationService;
-    private final IUserService userService;
-    private final MailService mailService;
+    private final AsyncMailSender asyncMailSender;
 
     @Value("${app.mail.enabled:false}")
     private boolean mailEnabled;
@@ -41,16 +38,9 @@ public class NotificationBizServiceImpl implements INotificationBizService {
         notificationService.save(notification);
         log.info("站内通知已发送: userId={}, title={}, type={}", userId, title, type);
 
-        if (!mailEnabled) return;
-
-        try {
-            User user = userService.getById(userId);
-            if (user != null && user.getEmail() != null && !user.getEmail().isBlank()) {
-                mailService.sendSimpleMail(user.getEmail(),
-                        "【智慧医院】" + title, content);
-            }
-        } catch (Exception e) {
-            log.warn("邮件发送失败（站内通知已保存）: userId={}, error={}", userId, e.getMessage());
+        // 邮件发送异步执行，不阻塞主流程；站内通知已同步落库
+        if (mailEnabled) {
+            asyncMailSender.sendNotificationMail(userId, title, content);
         }
     }
 

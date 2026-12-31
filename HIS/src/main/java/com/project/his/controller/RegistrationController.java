@@ -2,6 +2,7 @@ package com.project.his.controller;
 
 import cn.dev33.satoken.annotation.SaCheckRole;
 import cn.dev33.satoken.annotation.SaMode;
+import com.project.his.annotation.RateLimit;
 import com.project.his.common.Result;
 import com.project.his.domain.dto.AiConsultRequest;
 import com.project.his.domain.dto.ConsultSession;
@@ -14,6 +15,7 @@ import com.project.his.domain.vo.ScheduleListVO;
 import com.project.his.exception.BusinessException;
 import com.project.his.service.business.IRegistrationService;
 import cn.dev33.satoken.stp.StpUtil;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -141,9 +143,11 @@ public class RegistrationController {
      * @param request 问诊请求
      * @return SSE 流
      */
+    @RateLimit(key = "ai:consult", limit = 10, windowSeconds = 60, dimension = RateLimit.Dimension.USER,
+            message = "问诊请求过于频繁，请稍后再试")
     @SaCheckRole("patient")
     @PostMapping(value = "/ai-consult/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<Flux<String>> streamAiConsult(@RequestBody AiConsultRequest request) {
+    public ResponseEntity<Flux<String>> streamAiConsult(@Valid @RequestBody AiConsultRequest request) {
         Long patientId = resolvePatientIdFromLogin();
         log.info("接收到AI问诊流式请求, patientId: {}, sessionId: {}", patientId, request.getSessionId());
         try {
@@ -432,6 +436,8 @@ public class RegistrationController {
      * @param isRevisit 是否为复诊(0-初诊,1-复诊)
      * @return 预约记录
      */
+    @RateLimit(key = "appointment:create", limit = 5, windowSeconds = 60, dimension = RateLimit.Dimension.USER,
+            message = "预约请求过于频繁，请稍后再试")
     @SaCheckRole("patient")
     @PostMapping("/create")
     public Result<AppointmentVO> createAppointment(

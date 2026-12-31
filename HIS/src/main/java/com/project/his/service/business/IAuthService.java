@@ -15,8 +15,9 @@ public interface IAuthService {
     /**
      * 发送邮箱验证码
      * @param email 邮箱地址
+     * @param clientIp 客户端IP（用于IP维度限流）
      */
-    void sendEmailCode(String email);
+    void sendEmailCode(String email, String clientIp);
     
     /**
      * 检查用户名或邮箱是否已存在
